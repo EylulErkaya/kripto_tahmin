@@ -1,0 +1,150 @@
+# Kripto Tahmin Ekranı
+
+BTC/USDT'nin iki saatlik (`2h`) mumlarını açık kaynak **Kronos-mini** modeliyle CPU üzerinde tahmin eden yerel bir Streamlit uygulaması.
+
+> Bu uygulama piyasa verisini görüntüler, tahmin eder ve değerlendirir. İşlem emri, hesap bağlantısı veya al-sat sinyali **içermez**, yatırım tavsiyesi değildir.
+
+## Kullanılan sürümler
+
+| Bileşen | Sürüm |
+|---|---|
+| Kronos kodu | [shiyu-coder/Kronos](https://github.com/shiyu-coder/Kronos) commit `67b630e67f6a18c9e9be918d9b4337c960db1e9a` (2026-04-13), `vendor/Kronos` içinde |
+| Model | [NeoQuasar/Kronos-mini](https://huggingface.co/NeoQuasar/Kronos-mini) revizyon `f4e68697…` (4.1M parametre, 2025-09-09) |
+| Tokenizer | [NeoQuasar/Kronos-Tokenizer-2k](https://huggingface.co/NeoQuasar/Kronos-Tokenizer-2k) revizyon `26966d00…` (Kronos-mini ile eşleşen tokenizer, upstream README tablosu) |
+| Veri | Binance Spot `GET /api/v3/klines` (`symbol=BTCUSDT`, `interval=2h`, `limit=257`) |
+| Python | 3.11 (3.11.9 ile denendi), Windows, CPU |
+
+Revizyonlar `kronos_model.py` içinde sabitlendi. Hugging Face'te model güncellense bile aynı ağırlıklar kullanılır.
+
+## Kurulum (Windows PowerShell)
+
+Proje klasörü OneDrive içindeyse sanal ortamı **OneDrive dışında** oluşturun. PyTorch ~1 GB ve binlerce dosyadan oluşur; OneDrive'ın bunları senkronize etmeye çalışması kurulumu yavaşlatır ve bozabilir.
+
+```powershell
+py -3.11 -m venv $env:USERPROFILE\.venvs\kripto-tahmin
+```
+
+```powershell
+& $env:USERPROFILE\.venvs\kripto-tahmin\Scripts\Activate.ps1
+```
+
+(`Activate.ps1` engellenirse bir kez çalıştırın: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`)
+
+```powershell
+python -m pip install --upgrade pip
+```
+
+```powershell
+pip install -r requirements.txt
+```
+
+Kronos kodu `vendor/Kronos` altında, `67b630e` commit'ine sabitlenmiş bir **git submodule** olarak durur. Depoyu klonlarken submodule'ü de indirin:
+
+```powershell
+git clone --recurse-submodules <bu-deponun-adresi>
+```
+
+Submodule olmadan klonladıysanız veya `vendor/Kronos` boşsa:
+
+```powershell
+git submodule update --init
+```
+
+## Çalıştırma
+
+```powershell
+streamlit run app.py
+```
+
+Tarayıcıda `http://localhost:8501` açılır. Sırasıyla:
+
+1. Sayfa son 256 kapanmış mumu çeker.
+2. Kenar çubuğundan ufku seçin (1 / 3 / 6 mum = 2 / 6 / 12 saat, varsayılan 3).
+3. **Tahmin oluştur**'a basın.
+4. İsterseniz **Geçmiş performansı hesapla** ile walk-forward değerlendirmesini başlatın.
+
+Arayüzsüz deneme ve testler:
+
+```powershell
+python scripts/smoke_inference.py            # canlı Binance verisi
+```
+
+```powershell
+python scripts/smoke_inference.py --sample   # örnek (sentetik) veri
+```
+
+```powershell
+python -m pytest -q                          # tüm testler (gerçek modeli de yükler)
+```
+
+```powershell
+python -m pytest -q -m "not model"           # yalnızca hızlı testler
+```
+
+### İlk açılış ve internet gereksinimi
+
+- İlk **Tahmin oluştur** tıklamasında tokenizer ve model ağırlıkları (toplam ~31 MB) Hugging Face'ten indirilir ve `%USERPROFILE%\.cache\huggingface\hub` altına kaydedilir. Sonraki açılışlarda yeniden indirilmez.
+- Canlı veri için `api.binance.com` adresine erişim gerekir. Erişim yoksa kenar çubuğundaki **Örnek veri modu** sentetik veriyle çalışır. Bu mod ekranda belirgin şekilde "ÖRNEK VERİ" olarak işaretlenir ve gerçek fiyat değildir.
+
+## Klasör yapısı
+
+```
+Kripto/
+├── app.py                  # Streamlit arayüzü: yalnızca gösterim, düğmeler, önbellek
+├── market_data.py          # VERİ katmanı: Binance çekme, ayrıştırma, açık mum eleme, doğrulama, örnek veri
+├── kronos_model.py         # MODEL katmanı: yükleme, gelecek zaman damgaları, tahmin, çıktı kontrolü
+├── backtest.py             # DEĞERLENDİRME: walk-forward, referans tahmin, MAE
+├── scripts/smoke_inference.py
+├── tests/                  # pytest
+├── vendor/Kronos/          # upstream Kronos kodu (sabit commit)
+├── requirements.txt
+└── pytest.ini
+```
+
+## Tasarım kararları
+
+**Veri (`market_data.py`)**
+- Binance kline satırı: `[açılış ms, open, high, low, close, volume, kapanış ms, quote volume, …]`. `timestamp` mumun **açılış** zamanıdır. `close_time = açılış + 2 saat − 1 ms`.
+- `amount` = Binance **quote asset volume** (USDT cinsinden işlem tutarı). Kronos'taki `amount` işlem tutarı anlamına gelir. Bu sütun verilmezse upstream `volume × OHLC ortalaması` ile kaba bir tahmin yapar; biz gerçek değeri veriyoruz.
+- 257 mum istenir. `close_time < şimdi` olmayan (henüz kapanmamış) mum elenir ve son 256 mum modele verilir. Kapanma kararı bilgisayar saatine göre verilir; saat çok kaymışsa yanlış sonuç çıkabilir.
+- 128–255 kapanmış mum gelirse uyarıyla devam edilir; 128'in altındaysa tahmin yapılmaz.
+- Sıra, tekrar, 2 saatlik süreklilik, NaN/sayısal olmayan değer, pozitif fiyat ve OHLC tutarlılığı kontrol edilir. **Boşluk doldurulmaz**; kesintili pencere hata verir.
+- Zamanlar içeride UTC tutulur. `Europe/Istanbul` dönüşümü yalnızca gösterimde yapılır.
+
+**Model (`kronos_model.py`)**
+- `KronosPredictor(model, tokenizer, device="cpu", max_context=2048)`. Kronos-mini'nin bağlam sınırı 2048'dir; 256 mum rahatça sığar.
+- Girdi sütunları: `open, high, low, close` (zorunlu), `volume, amount` (isteğe bağlı). Zaman damgaları **pandas Series** olarak verilir; model bunlardan `minute, hour, weekday, day, month` özelliklerini çıkarır. UTC saatleri kullanılır.
+- Gelecek mum zamanları: son kapanmış mumun açılışı + 2h, + 4h, … (son mum 08:00–10:00 ise ilk tahmin 10:00–12:00).
+- Örnekleme: `T=1.0`, `top_p=0.9`, `top_k=0`, `sample_count=1`, `seed=42` (`torch.manual_seed`). Aynı veri ve seed ile aynı sonuç alınır (testte doğrulandı). `sample_count` artırıldığında birden çok örnek yolun ortalaması alınır; CPU süresi yaklaşık doğrusal artar.
+- `model.eval()` çağrılır: model config'inde dropout 0.2 vardır, eval olmadan çıkarım ek rastgelelik içerir.
+- **Çıktı dönüşümü:** Model OHLC değerlerini ayrı ayrı ürettiği için `high < open` gibi tutarsızlıklar olabilir. `high = max(open, high, close)` ve `low = min(open, low, close)` uygulanır; düzeltilen satır sayısı ekranda gösterilir. Kapanış fiyatı değiştirilmez.
+
+Ölçülen CPU süreleri (bu bilgisayar, 256 mum girdi): model yükleme ~13 sn (ilk indirme dahil); tahmin `sample_count=1` ile 1 mum 0.08 sn, 6 mum 0.23 sn; `sample_count=5` ile 6 mum 0.91 sn.
+
+**Değerlendirme (`backtest.py`)**
+- Varsayılan 8 nokta, aralarında 6 mum (12 saat). Gereken geçmiş `256 + (n−1)·6 + ufuk` mumdur (en fazla 1000, Binance sınırı).
+- Her noktada modele yalnızca o anda kapanmış 256 mum verilir; hedef mumlar girdiye girmez (kodda `assert` ve testte kontrol edilir).
+- Referans: bilinen son kapanış, ufuktaki her adım için sabit.
+- Metrik: kapanış MAE (USDT), adım bazında ve toplam, gözlem sayısıyla birlikte.
+- **Sınırlamalar:** Gözlem sayısı küçüktür (ör. 8 nokta × 3 adım = 24); sonuçlar gürültülüdür ve kesin performans iddiası değildir. Ağırlıklar 2025-09-09 tarihlidir, bu tarihten sonraki mumlar ön eğitimde yer alamaz; ancak modelin benzer piyasa dönemlerini görmüş olması dışlanamaz. Örnek veri bir rastgele yürüyüştür; orada hiçbir model referansı sistematik olarak geçemez, bu yüzden örnek verideki MAE farkı anlamsızdır.
+
+## Hata hangi katmandan geliyor?
+
+| Belirti | Katman | Bakılacak yer |
+|---|---|---|
+| "Veri alınamadı", TLS/zaman aşımı/HTTP kodu | Veri (ağ/API) | `market_data.fetch_klines_raw` |
+| "Veri doğrulaması başarısız", "kesintili", "tekrarlanan" | Veri (içerik) | `market_data.validate_candles` |
+| "Model hatası", indirme veya `ModuleNotFoundError: model` | Model | `kronos_model.load_predictor`, `vendor/Kronos` |
+| Yanlış satır sayısı/zaman, NaN fiyat | Model çıktısı | `kronos_model.check_forecast` |
+| Grafik/tablo yanlış görünüyor ama `smoke_inference.py` doğru | Arayüz | `app.build_chart` |
+
+`scripts/smoke_inference.py` arayüzü hiç kullanmaz. O çalışıyor ama ekran çalışmıyorsa sorun arayüzdedir.
+
+## Sorun giderme
+
+- **`Binance ile güvenli (TLS) bağlantı kurulamadı`**: Ağınız (okul/iş/ISS) `api.binance.com` adresini engelliyor olabilir. Bu projenin geliştirildiği ağda istek, bir ara cihaz (filtre) tarafından yerel bir engelleme sayfasına yönlendiriliyordu. Başka bir ağda deneyin veya örnek veri modunu kullanın.
+- **HTTP 429/418**: İstek sınırı aşıldı; birkaç dakika bekleyin.
+- **`ModuleNotFoundError: No module named 'model'`**: `vendor/Kronos` klasörü boş; `git submodule update --init` çalıştırın.
+- **Model indirilemiyor**: `huggingface.co` adresine erişimi kontrol edin. Ağırlıklar bir kez indirildikten sonra internetsiz de yüklenir.
+- **`py -3.11` bulunamadı**: Python 3.11'i python.org'dan kurun; `py -0p` ile kurulu sürümleri listeleyin.
+- **Bellek**: Kronos-mini küçüktür (4.1M parametre); 8 GB RAM yeterlidir. Değerlendirme noktası sayısını çok artırmayın.
