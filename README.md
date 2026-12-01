@@ -128,6 +128,29 @@ Kripto/
 - Metrik: kapanış MAE (USDT), adım bazında ve toplam, gözlem sayısıyla birlikte.
 - **Sınırlamalar:** Gözlem sayısı küçüktür (ör. 8 nokta × 3 adım = 24); sonuçlar gürültülüdür ve kesin performans iddiası değildir. Ağırlıklar 2025-09-09 tarihlidir, bu tarihten sonraki mumlar ön eğitimde yer alamaz; ancak modelin benzer piyasa dönemlerini görmüş olması dışlanamaz. Örnek veri bir rastgele yürüyüştür; orada hiçbir model referansı sistematik olarak geçemez, bu yüzden örnek verideki MAE farkı anlamsızdır.
 
+## Canlı doğrulama sonuçları (2026-12-01)
+
+Canlı Binance verisi ve gerçek Kronos-mini ile yapıldı (`sample_count=1`, varsayılan örnekleme ayarları).
+
+**Veri ve tahmin hattı**
+- 257 mum istendi, 1 açık mum elendi, modele 256 kapanmış mum verildi. Son kapanmış mum 01.12 08:00 UTC, ilk tahmin mumu 10:00 UTC.
+- Girdi `(256, 6)`, çıktı `(3, 6)`. Çıkarım süresi 0.23 sn.
+- Arayüzdeki tahmin tablosu ve değerlendirme tablosu, `scripts/smoke_inference.py` ve aynı ayarlarla çalıştırılan değerlendirmeyle birebir aynı değerleri gösterdi (aynı veri + aynı seed = aynı sonuç).
+
+**Walk-forward değerlendirmesi** — 304 kapanmış mum (06.11–01.12 UTC), ufuk başına 8 nokta, noktalar arası 6 mum, seed 42, 1, 2, 3, 4:
+
+| Ufuk | Gözlem | Kronos MAE (seed 42) | 5 seed'de Kronos MAE (en düşük / ort. / en yüksek) | Referans MAE | Kronos daha iyi |
+|---|---|---|---|---|---|
+| 1 mum | 8 | 707.8 | 607.8 / 653.8 / 707.8 | 460.5 | 0/5 seed |
+| 3 mum | 24 | 455.7 | 455.7 / 494.1 / 564.0 | 330.8 | 0/5 seed |
+| 6 mum | 48 | 900.1 | 779.1 / 895.6 / 1037.9 | 637.4 | 0/5 seed |
+
+Değerler USDT cinsinden kapanış MAE'sidir.
+
+**Yorum:** Bu dönemde ve bu ayarlarla Kronos-mini, "son kapanış sabit kalır" referansından daha yüksek hata verdi. Seed değiştirmek model hatasını yaklaşık ±%10–15 oynattı, ancak 15 denemenin hiçbirinde sıralamayı değiştirmedi. Kısa vadeli BTC fiyatı rastgele yürüyüşe yakın davrandığı için bu referansı geçmek zordur.
+
+Sonuç kesin bir hüküm değildir: değerlendirme noktaları yaklaşık 3.5 günlük tek bir döneme (27.11–01.12) aittir ve birbirine yakın olduğu için gözlemler bağımsız sayılmaz. Doğru ifade, "bu dönemde modelin referansa üstünlüğüne dair kanıt bulunmadı" şeklindedir. Daha geniş bir dönem, daha fazla değerlendirme noktası veya `sample_count > 1` sonucu değiştirebilir; bunlar denenmedi.
+
 ## Hata hangi katmandan geliyor?
 
 | Belirti | Katman | Bakılacak yer |
