@@ -94,7 +94,8 @@ Kripto/
 ├── market_data.py          # VERİ katmanı: Binance çekme, ayrıştırma, açık mum eleme, doğrulama, örnek veri
 ├── kronos_model.py         # MODEL katmanı: yükleme, gelecek zaman damgaları, tahmin, çıktı kontrolü
 ├── backtest.py             # DEĞERLENDİRME: walk-forward, referans tahmin, MAE
-├── scripts/smoke_inference.py
+├── scripts/smoke_inference.py    # arayüzsüz tek tahmin
+├── scripts/evaluate_history.py   # uzun geçmişte geniş değerlendirme (sonuçlar results/ altına)
 ├── tests/                  # pytest
 ├── vendor/Kronos/          # upstream Kronos kodu (sabit commit)
 ├── requirements.txt
@@ -149,7 +150,47 @@ Değerler USDT cinsinden kapanış MAE'sidir.
 
 **Yorum:** Bu dönemde ve bu ayarlarla Kronos-mini, "son kapanış sabit kalır" referansından daha yüksek hata verdi. Seed değiştirmek model hatasını yaklaşık ±%10–15 oynattı, ancak 15 denemenin hiçbirinde sıralamayı değiştirmedi. Kısa vadeli BTC fiyatı rastgele yürüyüşe yakın davrandığı için bu referansı geçmek zordur.
 
-Sonuç kesin bir hüküm değildir: değerlendirme noktaları yaklaşık 3.5 günlük tek bir döneme (27.11–01.12) aittir ve birbirine yakın olduğu için gözlemler bağımsız sayılmaz. Doğru ifade, "bu dönemde modelin referansa üstünlüğüne dair kanıt bulunmadı" şeklindedir. Daha geniş bir dönem, daha fazla değerlendirme noktası veya `sample_count > 1` sonucu değiştirebilir; bunlar denenmedi.
+Sonuç tek başına kesin bir hüküm değildir: değerlendirme noktaları yaklaşık 3.5 günlük tek bir döneme (27.11–01.12) aittir ve birbirine yakın olduğu için gözlemler bağımsız sayılmaz. Daha geniş dönem ve `sample_count > 1` ile yapılan değerlendirme aşağıdadır.
+
+## Geniş değerlendirme (2026-12-05)
+
+`scripts/evaluate_history.py` ile, Binance'ten sayfalı olarak çekilen uzun geçmiş üzerinde yapıldı.
+
+- **Veri:** 10.09.2025 – 05.12.2026, 5418 kapanmış mum, boşluk yok. Başlangıç tarihi, Kronos-mini ağırlıklarının yayımlandığı günün (2025-09-09) ertesi seçildi; böylece değerlendirilen hiçbir mum modelin ön eğitim verisinde yer alamaz. Fiyat bu dönemde 43k ile 125k USDT arasında değişti.
+- **Kurulum:** ufuk 6 mum, her 12 mumda (24 saat) bir değerlendirme noktası → **430 nokta**, adım başına 430, toplam 2580 gözlem. Noktalar arası mesafe ufuktan büyük olduğu için hedef pencereleri örtüşmez.
+- **Eşleştirilmiş karşılaştırma:** Her noktada `model hatası − referans hatası` hesaplandı (negatif = model daha iyi). Yaklaşık %95 güven aralığı `ortalama ± 1.96 · std / √n` ile verildi; fiyat hataları zamana bağlı olduğundan aralık yaklaşıktır.
+
+| Ayar | Kronos MAE (tüm adımlar) | Referans MAE | Fark aralığı (adım 1…6, USDT) | Kronos'un daha iyi olduğu noktalar | Hüküm |
+|---|---|---|---|---|---|
+| `sample_count=1` | 863.2 | 585.1 | +207 … +329, tüm aralıklar > 0 | %31–34 | her adımda referans daha iyi |
+| `sample_count=5` | 708.4 | 585.1 | +92 … +159, tüm aralıklar > 0 | %31–40 | her adımda referans daha iyi |
+
+Adım bazında MAE (USDT):
+
+| Adım | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| Referans | 351.1 | 479.1 | 575.1 | 608.0 | 734.7 | 762.5 |
+| Kronos, `sample_count=1` | 557.7 | 730.8 | 851.2 | 923.1 | 1024.8 | 1091.4 |
+| Kronos, `sample_count=5` | 443.5 | 600.9 | 697.6 | 766.6 | 847.9 | 894.1 |
+
+**Neden kaybediyor?** `sample_count=1` sonuçlarının ayrıntısına bakıldığında:
+- Sistematik yön kayması yok: ortalama işaretli hata adım başına yalnızca 26–58 USDT.
+- Model gerçeğe çok yakın büyüklükte hareketler öngörüyor (1. adımda tahmin edilen ortalama hareket 346 USDT, gerçek 351 USDT), ama yönü yalnızca %46–50 oranında tutturuyor. Tahmin edilen ve gerçek hareket arasındaki korelasyon 1. adımda −0.19, sonraki adımlarda sıfıra yakın.
+- Yani tek örneklemli Kronos bir beklenen değer değil, gerçekçi ama yönü rastgele **bir senaryo** üretiyor. Böyle bir tahmin, "fiyat değişmez" demekten daha fazla hata yapar. 5 yolun ortalamasını almak tahmini yumuşatıp hatayı azaltıyor, ama farkı kapatmıyor.
+
+**Sonuç:** Bu veride, bu ayarlarla ve ince ayar yapılmadan Kronos-mini'nin 2 saatlik BTC/USDT kapanış tahmini, "son kapanış sabit kalır" referansından istatistiksel olarak anlamlı biçimde daha kötüdür. Daha büyük Kronos modelleri, daha fazla örnek yol veya BTC verisiyle ince ayar denenmedi.
+
+Tekrar üretmek için (sanal ortam etkin, proje klasöründe):
+
+```powershell
+python scripts/evaluate_history.py
+```
+
+```powershell
+python scripts/evaluate_history.py --sample-count 5
+```
+
+Sonuçlar ekrana yazılır ve `results/` klasörüne CSV olarak kaydedilir (bu klasör git'e eklenmez). `sample_count=1` CPU'da ~80 sn, `sample_count=5` ~7.5 dk sürdü. Tahminler 32'lik parçalar halinde yapılır; aynı seed ile aynı sonucu almak için parça boyutu da aynı kalmalıdır.
 
 ## Lisans
 

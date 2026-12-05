@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+results/
 .venv/
 venv/
 # Local editor/agent settings (contain machine-specific paths)

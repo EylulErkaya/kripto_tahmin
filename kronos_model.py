@@ -138,17 +138,23 @@ def predict_candles(predictor: KronosPredictor, candles: pd.DataFrame, horizon: 
 
 
 def predict_many(predictor: KronosPredictor, windows: list[pd.DataFrame], horizon: int,
-                 sampling: SamplingConfig = SamplingConfig()) -> list[pd.DataFrame]:
-    """Batch forecast for several equal-length windows (used by the backtest)."""
+                 sampling: SamplingConfig = SamplingConfig(), chunk_size: int = 32) -> list[pd.DataFrame]:
+    """Batch forecast for several equal-length windows (used by the backtest).
+
+    Windows are sent in chunks of `chunk_size` to keep RAM bounded on long backtests.
+    The seed is set once, so results depend on the chunk size as well as the seed.
+    """
     x_list = [w[VALUE_COLUMNS].reset_index(drop=True) for w in windows]
     xts_list = [w["timestamp"].reset_index(drop=True) for w in windows]
     yts_list = [make_future_timestamps(ts.iloc[-1], horizon) for ts in xts_list]
     torch.manual_seed(sampling.seed)
-    raws = predictor.predict_batch(
-        x_list, xts_list, yts_list, pred_len=horizon,
-        T=sampling.temperature, top_k=sampling.top_k, top_p=sampling.top_p,
-        sample_count=sampling.sample_count, verbose=False,
-    )
+    raws = []
+    for i in range(0, len(x_list), chunk_size):
+        raws += predictor.predict_batch(
+            x_list[i:i + chunk_size], xts_list[i:i + chunk_size], yts_list[i:i + chunk_size],
+            pred_len=horizon, T=sampling.temperature, top_k=sampling.top_k, top_p=sampling.top_p,
+            sample_count=sampling.sample_count, verbose=False,
+        )
     out = []
     for raw, yts in zip(raws, yts_list):
         pred, _ = enforce_ohlc_consistency(_to_frame(raw, yts))

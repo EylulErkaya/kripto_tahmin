@@ -79,10 +79,17 @@ def fetch_klines_raw(
     limit: int = REQUEST_LIMIT,
     timeout: float = REQUEST_TIMEOUT_S,
     session: requests.Session | None = None,
+    start_ms: int | None = None,
 ) -> list[list]:
-    """Call Binance and return the raw JSON list. Raises DataFetchError with a readable message."""
+    """Call Binance and return the raw JSON list. Raises DataFetchError with a readable message.
+
+    Without start_ms Binance returns the latest `limit` candles; with start_ms it
+    returns up to `limit` candles whose open time is >= start_ms (used for paging).
+    """
     http = session or requests
     params = {"symbol": symbol, "interval": interval, "limit": limit}
+    if start_ms is not None:
+        params["startTime"] = int(start_ms)
     try:
         resp = http.get(BINANCE_KLINES_URL, params=params, timeout=timeout)
     except requests.exceptions.Timeout as exc:
@@ -159,10 +166,24 @@ def drop_open_candles(df: pd.DataFrame, now_utc: pd.Timestamp | None = None) -> 
     return df.loc[closed_mask].reset_index(drop=True), int((~closed_mask).sum())
 
 
-def validate_candles(df: pd.DataFrame, interval: pd.Timedelta = INTERVAL_DELTA) -> None:
+def find_gaps(df: pd.DataFrame, interval: pd.Timedelta = INTERVAL_DELTA) -> pd.DataFrame:
+    """List gaps as rows (gap_start = last candle before, gap_end = first candle after, missing)."""
+    ts = df["timestamp"].reset_index(drop=True)
+    diffs = ts.diff()
+    idx = diffs[diffs > interval].index
+    return pd.DataFrame({
+        "gap_start": ts.iloc[idx - 1].to_numpy(),
+        "gap_end": ts.iloc[idx].to_numpy(),
+        "missing": [(int(d / interval) - 1) for d in diffs.iloc[idx]],
+    })
+
+
+def validate_candles(df: pd.DataFrame, interval: pd.Timedelta = INTERVAL_DELTA,
+                     allow_gaps: bool = False) -> None:
     """Raise DataValidationError if the window is not a clean, contiguous candle series.
 
-    Gaps are never filled: the model would see invented candles.
+    Gaps are never filled: the model would see invented candles. allow_gaps=True is
+    only for long histories, where callers must skip windows that cross a gap.
     """
     if df.empty:
         raise DataValidationError("Doğrulanacak mum yok.")
@@ -193,8 +214,10 @@ def validate_candles(df: pd.DataFrame, interval: pd.Timedelta = INTERVAL_DELTA) 
     diffs = df["timestamp"].diff().dropna()
     if (diffs <= pd.Timedelta(0)).any():
         raise DataValidationError("Mumlar zaman sırasına göre artan değil.")
+    if ((diffs % interval) != pd.Timedelta(0)).any():
+        raise DataValidationError("2 saatlik ızgaraya oturmayan mum zamanı var.")
     gaps = diffs[diffs != interval]
-    if not gaps.empty:
+    if not gaps.empty and not allow_gaps:
         idx = gaps.index[0]
         prev_t, next_t = df["timestamp"].iloc[idx - 1], df["timestamp"].iloc[idx]
         missing = int(gaps.iloc[0] / interval) - 1
@@ -240,6 +263,34 @@ def prepare_closed_window(
 def load_live_candles(now_utc: pd.Timestamp | None = None) -> CandleSet:
     """Full live pipeline: Binance -> DataFrame -> closed, validated 256-candle window."""
     return load_candles("binance", now_utc=now_utc)
+
+
+def fetch_history(start: pd.Timestamp, now_utc: pd.Timestamp | None = None,
+                  session: requests.Session | None = None, max_pages: int = 100) -> pd.DataFrame:
+    """All closed candles from `start` until now, fetched in pages of 1000 (oldest first).
+
+    The result may contain gaps (exchange outages); they are validated but NOT filled.
+    Use find_gaps() to report them.
+    """
+    now_utc = now_utc or pd.Timestamp.now(tz="UTC")
+    start = pd.Timestamp(start)
+    start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
+    cursor = int(start.value // 1_000_000)
+    rows: list[list] = []
+    for _ in range(max_pages):
+        batch = fetch_klines_raw(limit=MAX_REQUEST_LIMIT, start_ms=cursor, session=session)
+        if not batch:
+            break
+        rows.extend(batch)
+        cursor = int(batch[-1][0]) + int(INTERVAL_DELTA / pd.Timedelta(milliseconds=1))
+        if len(batch) < MAX_REQUEST_LIMIT:
+            break
+    else:
+        raise DataFetchError(f"{max_pages} sayfadan fazla veri gerekiyor; başlangıç tarihini yaklaştırın.")
+    df = klines_to_dataframe(rows)
+    closed, _ = drop_open_candles(df, now_utc)
+    validate_candles(closed, allow_gaps=True)
+    return closed
 
 
 # --------------------------------------------------------------------------- sample data
