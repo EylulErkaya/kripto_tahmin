@@ -151,6 +151,10 @@ Değerler USDT cinsinden kapanış MAE'sidir.
 
 Sonuç kesin bir hüküm değildir: değerlendirme noktaları yaklaşık 3.5 günlük tek bir döneme (27.11–01.12) aittir ve birbirine yakın olduğu için gözlemler bağımsız sayılmaz. Doğru ifade, "bu dönemde modelin referansa üstünlüğüne dair kanıt bulunmadı" şeklindedir. Daha geniş bir dönem, daha fazla değerlendirme noktası veya `sample_count > 1` sonucu değiştirebilir; bunlar denenmedi.
 
+## Lisans
+
+Bu proje [MIT lisansı](LICENSE) ile yayımlanır. `vendor/Kronos` altındaki upstream Kronos kodu ve Hugging Face'teki model ağırlıkları da MIT lisanslıdır ve kendi lisans koşullarına tabidir.
+
 ## Hata hangi katmandan geliyor?
 
 | Belirti | Katman | Bakılacak yer |

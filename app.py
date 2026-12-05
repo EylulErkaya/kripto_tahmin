@@ -110,7 +110,9 @@ for w in cs.warnings:
     if w != md.SAMPLE_WARNING:
         st.warning(w)
 
-c1, c2, c3, c4 = st.columns(4)
+# 2x2 instead of 4 in a row: four columns truncate values ("BTC/U…") on narrow windows.
+c1, c2 = st.columns(2)
+c3, c4 = st.columns(2)
 c1.metric("Parite" + (" (ÖRNEK)" if cs.is_sample else ""), "BTC/USDT")
 c2.metric("Mum aralığı", "2 saat")
 c3.metric("Son kapanış (USDT)", f"{cs.last_close:,.2f}")
