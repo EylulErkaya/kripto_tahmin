@@ -21,6 +21,8 @@ import pandas as pd
 import requests
 
 BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines"
+BINANCE_TIME_URL = "https://api.binance.com/api/v3/time"
+CLOCK_SKEW_WARN_S = 30         # warn when the computer clock differs more than this
 SYMBOL = "BTCUSDT"
 INTERVAL = "2h"
 INTERVAL_DELTA = pd.Timedelta(hours=2)
@@ -53,6 +55,7 @@ class CandleSet:
     fetched_at: pd.Timestamp         # UTC
     dropped_open_candles: int = 0
     warnings: list[str] = field(default_factory=list)
+    clock_source: str = "local"      # whose clock decided "closed": "binance" or "local"
 
     @property
     def is_sample(self) -> bool:
@@ -86,12 +89,57 @@ def fetch_klines_raw(
     Without start_ms Binance returns the latest `limit` candles; with start_ms it
     returns up to `limit` candles whose open time is >= start_ms (used for paging).
     """
-    http = session or requests
     params = {"symbol": symbol, "interval": interval, "limit": limit}
     if start_ms is not None:
         params["startTime"] = int(start_ms)
+    payload = _get_json(BINANCE_KLINES_URL, params, timeout, session)
+    if not isinstance(payload, list):
+        raise DataFetchError(f"Beklenmeyen Binance yanıtı: {str(payload)[:200]}")
+    return payload
+
+
+def fetch_server_time(timeout: float = REQUEST_TIMEOUT_S,
+                      session: requests.Session | None = None) -> pd.Timestamp:
+    """Binance's own clock (GET /api/v3/time) as a UTC timestamp."""
+    payload = _get_json(BINANCE_TIME_URL, {}, timeout, session)
     try:
-        resp = http.get(BINANCE_KLINES_URL, params=params, timeout=timeout)
+        return pd.Timestamp(int(payload["serverTime"]), unit="ms", tz="UTC")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise DataFetchError(f"Beklenmeyen Binance saat yanıtı: {str(payload)[:200]}") from exc
+
+
+def _local_now() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="UTC")
+
+
+def reference_now(session: requests.Session | None = None) -> tuple[pd.Timestamp, str, list[str]]:
+    """The 'now' used to decide which candles are closed: (time, clock_source, warnings).
+
+    Uses Binance's server time so a wrong computer clock cannot let an open candle
+    into the model input. Call it BEFORE fetching candles: a candle that closes
+    between the two requests is then dropped (safe), never included half-finished.
+    Falls back to the local clock, with a warning, if the time endpoint fails.
+    """
+    local_before = _local_now()
+    try:
+        server = fetch_server_time(session=session)
+    except DataFetchError as exc:
+        return local_before, "local", [f"Binance sunucu saati alınamadı ({exc}); bilgisayar saati kullanıldı."]
+    local_after = _local_now()
+    skew_s = ((local_before + (local_after - local_before) / 2) - server).total_seconds()
+    warnings = []
+    if abs(skew_s) > CLOCK_SKEW_WARN_S:
+        direction = "ileride" if skew_s > 0 else "geride"
+        warnings.append(f"Bilgisayar saatiniz Binance'e göre {abs(skew_s):.0f} sn {direction}. "
+                        "Açık mum kararı Binance saatiyle verildi; Windows saat eşitlemesini kontrol edin.")
+    return server, "binance", warnings
+
+
+def _get_json(url: str, params: dict, timeout: float, session: requests.Session | None):
+    """GET a Binance endpoint and return parsed JSON. Raises DataFetchError with a readable message."""
+    http = session or requests
+    try:
+        resp = http.get(url, params=params, timeout=timeout)
     except requests.exceptions.Timeout as exc:
         raise DataFetchError(
             f"Binance {timeout:.0f} sn içinde yanıt vermedi (zaman aşımı). İnternet bağlantınızı kontrol edip tekrar deneyin."
@@ -123,12 +171,9 @@ def fetch_klines_raw(
         raise DataFetchError(f"Binance HTTP {resp.status_code} döndürdü{detail}. {hint}")
 
     try:
-        payload = resp.json()
+        return resp.json()
     except ValueError as exc:
         raise DataFetchError("Binance yanıtı JSON değil; ağda bir ara sunucu yanıtı değiştiriyor olabilir.") from exc
-    if not isinstance(payload, list):
-        raise DataFetchError(f"Beklenmeyen Binance yanıtı: {str(payload)[:200]}")
-    return payload
 
 
 # --------------------------------------------------------------------------- parse
@@ -270,9 +315,11 @@ def fetch_history(start: pd.Timestamp, now_utc: pd.Timestamp | None = None,
     """All closed candles from `start` until now, fetched in pages of 1000 (oldest first).
 
     The result may contain gaps (exchange outages); they are validated but NOT filled.
-    Use find_gaps() to report them.
+    Use find_gaps() to report them. Without now_utc, Binance server time decides
+    which candles are closed (see reference_now).
     """
-    now_utc = now_utc or pd.Timestamp.now(tz="UTC")
+    if now_utc is None:
+        now_utc, _, _ = reference_now(session)
     start = pd.Timestamp(start)
     start = start.tz_localize("UTC") if start.tzinfo is None else start.tz_convert("UTC")
     cursor = int(start.value // 1_000_000)
@@ -328,24 +375,32 @@ SAMPLE_WARNING = "ÖRNEK VERİ: Gerçek piyasa verisi değildir, yalnızca uygul
 
 
 def load_candles(source: str, n_closed: int = CONTEXT_CANDLES, strict: bool = False,
-                 now_utc: pd.Timestamp | None = None) -> CandleSet:
+                 now_utc: pd.Timestamp | None = None,
+                 session: requests.Session | None = None) -> CandleSet:
     """Load the last `n_closed` closed candles from "binance" or "sample".
 
     strict=True (used by the backtest) requires exactly `n_closed` candles.
+    For "binance" without now_utc, the server clock decides which candles are closed.
     """
-    now_utc = now_utc or pd.Timestamp.now(tz="UTC")
     limit = n_closed + 1
     if limit > MAX_REQUEST_LIMIT:
         raise ValueError(f"Binance tek istekte en fazla {MAX_REQUEST_LIMIT} mum verir.")
+    clock_source, clock_warnings = "local", []
     if source == "binance":
-        rows = fetch_klines_raw(limit=limit)
+        if now_utc is None:
+            # Must happen before the klines request (see reference_now).
+            now_utc, clock_source, clock_warnings = reference_now(session)
+        rows = fetch_klines_raw(limit=limit, session=session)
     elif source == "sample":
+        now_utc = now_utc or _local_now()
         rows = make_sample_klines(n=limit, now_utc=now_utc)
     else:
         raise ValueError(f"Bilinmeyen kaynak: {source}")
     df = klines_to_dataframe(rows)
     min_ctx = n_closed if strict else min(MIN_CONTEXT_CANDLES, n_closed)
     cs = prepare_closed_window(df, source=source, now_utc=now_utc, context=n_closed, min_context=min_ctx)
+    cs.clock_source = clock_source
+    cs.warnings.extend(clock_warnings)
     if source == "sample":
         cs.warnings.insert(0, SAMPLE_WARNING)
     return cs

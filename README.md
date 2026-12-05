@@ -112,7 +112,7 @@ Kripto/
 **Veri (`market_data.py`)**
 - Binance kline satırı: `[açılış ms, open, high, low, close, volume, kapanış ms, quote volume, …]`. `timestamp` mumun **açılış** zamanıdır. `close_time = açılış + 2 saat − 1 ms`.
 - `amount` = Binance **quote asset volume** (USDT cinsinden işlem tutarı). Kronos'taki `amount` işlem tutarı anlamına gelir. Bu sütun verilmezse upstream `volume × OHLC ortalaması` ile kaba bir tahmin yapar; biz gerçek değeri veriyoruz.
-- 257 mum istenir. `close_time < şimdi` olmayan (henüz kapanmamış) mum elenir ve son 256 mum modele verilir. Kapanma kararı bilgisayar saatine göre verilir; saat çok kaymışsa yanlış sonuç çıkabilir.
+- 257 mum istenir. `close_time < şimdi` olmayan (henüz kapanmamış) mum elenir ve son 256 mum modele verilir. Kapanma kararı **Binance sunucu saatine** (`GET /api/v3/time`) göre verilir; böylece bilgisayar saati kaymış olsa bile açık mum modele giremez. Saat, mum isteğinden **önce** alınır: iki istek arasında kapanan bir mum güvenli tarafta kalıp elenir, yarım haliyle modele girmez. Bilgisayar saati Binance'ten 30 sn'den fazla farklıysa ekranda uyarı çıkar. Saat alınamazsa uyarıyla bilgisayar saatine dönülür.
 - 128–255 kapanmış mum gelirse uyarıyla devam edilir; 128'in altındaysa tahmin yapılmaz.
 - Sıra, tekrar, 2 saatlik süreklilik, NaN/sayısal olmayan değer, pozitif fiyat ve OHLC tutarlılığı kontrol edilir. **Boşluk doldurulmaz**; kesintili pencere hata verir.
 - Zamanlar içeride UTC tutulur. `Europe/Istanbul` dönüşümü yalnızca gösterimde yapılır.
@@ -217,6 +217,7 @@ Bu proje [MIT lisansı](LICENSE) ile yayımlanır. `vendor/Kronos` altındaki up
 
 - **`Binance ile güvenli (TLS) bağlantı kurulamadı`**: Ağınız (okul/iş/ISS) `api.binance.com` adresini engelliyor olabilir. Bu projenin geliştirildiği ağda istek, bir ara cihaz (filtre) tarafından yerel bir engelleme sayfasına yönlendiriliyordu. Başka bir ağda deneyin veya örnek veri modunu kullanın.
 - **HTTP 429/418**: İstek sınırı aşıldı; birkaç dakika bekleyin.
+- **Kod güncellendikten sonra `AttributeError` (ör. `'CandleSet' object has no attribute ...`)**: Streamlit çalışırken `app.py`'yi yeniden okur ama içe aktarılan modülleri bellekteki eski haliyle kullanmaya devam edebilir. Terminalde `Ctrl+C` ile durdurup `streamlit run app.py` ile yeniden başlatın.
 - **`ModuleNotFoundError: No module named 'model'`**: `vendor/Kronos` klasörü boş; `git submodule update --init` çalıştırın.
 - **Model indirilemiyor**: `huggingface.co` adresine erişimi kontrol edin. Ağırlıklar bir kez indirildikten sonra internetsiz de yüklenir.
 - **`py -3.11` bulunamadı**: Python 3.11'i python.org'dan kurun; `py -0p` ile kurulu sürümleri listeleyin.

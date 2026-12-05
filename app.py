@@ -120,7 +120,9 @@ last_open = cs.last_open_time
 c4.metric(f"Son kapanmış mum · {md.to_display_time(last_open):%d.%m.%Y}",
           f"{md.to_display_time(last_open):%H:%M}–{md.to_display_time(last_open + md.INTERVAL_DELTA):%H:%M}")
 st.caption(f"Saatler {TZ_LABEL}. Modele verilen kapanmış mum sayısı: {len(cs.df)} · "
-           f"Elenen açık mum: {cs.dropped_open_candles} · Grafikte her mum açılış zamanına yerleşir.")
+           f"Elenen açık mum: {cs.dropped_open_candles} "
+           f"({'Binance sunucu saatine' if cs.clock_source == 'binance' else 'bilgisayar saatine'} göre) · "
+           "Grafikte her mum açılış zamanına yerleşir.")
 
 # ---- forecast
 forecast_key = f"{cs.data_id}|h={horizon}"
