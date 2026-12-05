@@ -74,12 +74,16 @@ python scripts/smoke_inference.py --sample   # örnek (sentetik) veri
 ```
 
 ```powershell
-python -m pytest -q                          # tüm testler (gerçek modeli de yükler)
+python -m pytest -q                          # hızlı testler (internet ve model indirmesi gerekmez)
 ```
 
 ```powershell
-python -m pytest -q -m "not model"           # yalnızca hızlı testler
+python -m pytest -q -m model                 # gerçek Kronos modeliyle yavaş test (ilk seferde ağırlıkları indirir)
 ```
+
+### Otomatik testler (GitHub Actions)
+
+`.github/workflows/tests.yml` her push ve pull request'te Windows + Python 3.11 üzerinde hızlı testleri çalıştırır. Gerçek modelle yapılan test, Actions sekmesinden **Run workflow** ile elle başlatılabilir. Sonuçlar deponun **Actions** sekmesinde görünür.
 
 ### İlk açılış ve internet gereksinimi
 
@@ -97,6 +101,7 @@ Kripto/
 ├── scripts/smoke_inference.py    # arayüzsüz tek tahmin
 ├── scripts/evaluate_history.py   # uzun geçmişte geniş değerlendirme (sonuçlar results/ altına)
 ├── tests/                  # pytest
+├── .github/workflows/tests.yml   # GitHub Actions: her push'ta hızlı testler
 ├── vendor/Kronos/          # upstream Kronos kodu (sabit commit)
 ├── requirements.txt
 └── pytest.ini
